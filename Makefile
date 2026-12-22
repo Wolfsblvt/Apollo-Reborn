@@ -206,6 +206,8 @@ ApolloReborn_FILES = \
     $(SRC_DIR)/ApolloGalleryPinchIntroduction.m \
     $(SRC_DIR)/ApolloGalleryVideoExport.xm \
     $(SRC_DIR)/ApolloSaveAllMediaItems.m \
+    $(SRC_DIR)/ApolloBooruCapture.m \
+    $(SRC_DIR)/ApolloBooruActions.m \
     $(SRC_DIR)/ApolloSaveAllMedia.xm \
     $(SRC_DIR)/ApolloSaveAllMediaBridge.swift \
     $(SRC_DIR)/ApolloSaveAllMediaMenus.xm \

@@ -44,6 +44,9 @@ jobs:
       - name: Select Xcode 26.0.1
         run: sudo xcode-select -s /Applications/Xcode_26.0.1.app
 
+      - name: Qualify Booru capture against generated receiver
+        run: bash tests/run_booru_capture_tests.sh
+
       - name: Build rootful tweak package
         run: make package FINALPACKAGE=1
         env:

@@ -10,6 +10,9 @@ extern "C" {
 NSDictionary<NSNumber *, UIImage *> *_Nullable ApolloFeedGalleryCarouselPictures(id _Nullable albumNode,
                                                                                  NSInteger *_Nullable currentIndex);
 
+// Current native viewer's stored page index, or NSNotFound if unavailable.
+NSInteger ApolloFeedGalleryNativeViewerIndex(UIViewController *_Nullable viewer);
+
 #ifdef __cplusplus
 }
 #endif

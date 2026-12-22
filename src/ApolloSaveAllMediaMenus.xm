@@ -13,6 +13,8 @@
 #import "ApolloSwiftRuntime.h"
 #import "ApolloToast.h"
 #import "ApolloClasses.h"
+#import "ApolloBooruActions.h"
+#import "ApolloFeedGalleryCarousel.h"
 
 extern "C" CFArrayRef ApolloSaveAllMediaCopyURLs(const void *storage);
 
@@ -333,6 +335,8 @@ static char kApolloMediaMenuDismissalKey;
 @property (nonatomic, strong) id imageActions;
 @property (nonatomic, strong) id shareActions;
 @property (nonatomic, strong) ApolloSaveAllMenuContext *album;
+@property (nonatomic, copy) NSDictionary *booruImage;
+@property (nonatomic, copy) NSDictionary *booruPost;
 @property (nonatomic) BOOL ended;
 @property (nonatomic, copy) dispatch_block_t pending;
 @end
@@ -357,6 +361,11 @@ static ApolloFullScreenImageMenu *ApolloFullScreenImageContext(UIViewController 
     context.viewer = viewer;
     context.source = source ?: page.view;
     context.album = ApolloSaveAllContextForPage(page);
+    id link = ApolloObjectIvar(page, "link");
+    NSInteger index = ApolloFeedGalleryNativeViewerIndex(viewer);
+    BOOL collection = ApolloSaveAllMediaLinkHasCollection(link) || context.album != nil;
+    context.booruPost = ApolloBooruSelection(link, YES, 0, nil, collection);
+    context.booruImage = ApolloBooruSelection(link, NO, index, nil, collection);
     sApolloFullScreenNativeMenuBuild++;
     @try {
         context.imageActions = ApolloNativeActionMenuCaptureController(context.source, ^{
@@ -432,6 +441,13 @@ static UIMenu *ApolloFullScreenImageMenuBuild(ApolloFullScreenImageMenu *context
             ApolloFullScreenShareImage(weakContext);
         })];
     }
+    UIMenu *booru = ApolloBooruMenu(context.booruImage, context.booruPost, context.page, ^(dispatch_block_t action) {
+        dispatch_block_t retained = ^{ if (context.page.viewIfLoaded.window) action(); };
+        if (ApolloNativeActionMenuPerformAfterDismissal(context, retained)) return;
+        if (context.ended) dispatch_async(dispatch_get_main_queue(), retained);
+        else context.pending = action;
+    });
+    if (booru) [actions addObject:booru];
     return [UIMenu menuWithTitle:@"" children:actions];
 }
 
@@ -476,6 +492,16 @@ static UIMenu *ApolloFullScreenWithoutSharing(UIMenu *menu) {
     });
     if (controller) {
         UIMenu *menu = ApolloFullScreenWithoutSharing(ApolloNativeActionMenuBuildCaptured(controller));
+        UIViewController *page = (UIViewController *)self;
+        id link = ApolloObjectIvar(page, "link");
+        BOOL collection = ApolloSaveAllMediaLinkHasCollection(link);
+        NSDictionary *post = ApolloBooruSelection(link, YES, 0, nil, collection);
+        NSDictionary *image = ApolloBooruSelection(link, NO,
+            ApolloFeedGalleryNativeViewerIndex(ApolloFullScreenCurrentViewer(page)), nil, collection);
+        UIMenu *booru = ApolloBooruMenu(image, post, page, ^(dispatch_block_t action) {
+            if (!ApolloNativeActionMenuPerformAfterDismissal(controller, action)) dispatch_async(dispatch_get_main_queue(), action);
+        });
+        if (booru) menu = [menu menuByReplacingChildren:[menu.children arrayByAddingObject:booru]];
         if (ApolloNativeActionMenuPresentCaptured(menu, source, controller, nil)) return;
     }
     %orig;

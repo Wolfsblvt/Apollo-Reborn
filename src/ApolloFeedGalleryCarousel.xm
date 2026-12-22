@@ -1384,23 +1384,27 @@ NSDictionary<NSNumber *, UIImage *> *ApolloFeedGalleryCarouselPictures(id albumN
 // Read the visible child's stored Swift Int, not selectedThumbnailIndex:
 // that optional identifies the opening thumbnail and does not track paging.
 // Only completed page transitions count; a cancelled swipe keeps the old page.
+NSInteger ApolloFeedGalleryNativeViewerIndex(UIViewController *child) {
+    // NSStringFromClass demangles Swift names ("Apollo.MediaViewerController"),
+    // so comparing it with the encoded runtime name rejects every native page.
+    Class viewerClass = ApolloClassMediaViewerController;
+    if (!viewerClass || ![child isKindOfClass:viewerClass]) return NSNotFound;
+    Ivar ivar = class_getInstanceVariable(child.class, "index");
+    if (!ivar) return NSNotFound;
+    ptrdiff_t offset = ivar_getOffset(ivar);
+    if (offset < 0 || (size_t)offset + sizeof(NSInteger) > class_getInstanceSize(child.class)) return NSNotFound;
+    NSInteger index = 0;
+    memcpy(&index, (const uint8_t *)(__bridge const void *)child + offset, sizeof(index));
+    return index < 0 ? NSNotFound : index;
+}
+
 static void ApolloFeedGalleryRememberViewerPage(UIPageViewController *pager) {
     if (!sFeedGalleryCarousel) return;
     ApolloFeedGalleryOwnerBox *box = objc_getAssociatedObject(pager, &kApolloFeedGalleryReturnCarouselKey);
     RDKLink *link = box.sourceLink;
     if (!box) return;
-    UIViewController *child = pager.viewControllers.firstObject;
-    // NSStringFromClass demangles Swift names ("Apollo.MediaViewerController"),
-    // so comparing it with the encoded runtime name rejects every native page.
-    Class viewerClass = ApolloClassMediaViewerController;
-    if (!viewerClass || ![child isKindOfClass:viewerClass]) return;
-    Ivar ivar = class_getInstanceVariable(child.class, "index");
-    if (!ivar) return;
-    ptrdiff_t offset = ivar_getOffset(ivar);
-    if (offset < 0 || (size_t)offset + sizeof(NSInteger) > class_getInstanceSize(child.class)) return;
-    NSInteger index = 0;
-    memcpy(&index, (const uint8_t *)(__bridge const void *)child + offset, sizeof(index));
-    if (index < 0) return;
+    NSInteger index = ApolloFeedGalleryNativeViewerIndex(pager.viewControllers.firstObject);
+    if (index == NSNotFound) return;
     ApolloFeedGalleryCarouselView *carousel = box.owner;
     if (carousel && ApolloFeedGalleryLink(carousel.albumNode) != link) return;
     if (carousel && index >= (NSInteger)carousel.items.count) return;
