@@ -14,6 +14,7 @@
 #import "ApolloClasses.h"
 #import "ApolloMediaAutoplay.h"
 #import "ApolloFeedMediaMenu.h"
+#import "ApolloBooruActions.h"
 
 // This is our own carousel class. Its native-open helper also serves its
 // ordinary tap recognizer, including the correct index for pages beyond 3.
@@ -42,6 +43,7 @@
 @property (nonatomic) NSUInteger index;
 @property (nonatomic) BOOL compact;
 @property (nonatomic) BOOL collection;
+@property (nonatomic) BOOL fromDuo;
 @property (nonatomic) BOOL albumOverview;
 @property (nonatomic) BOOL nativePreview;
 @property (nonatomic) BOOL ended;
@@ -389,6 +391,18 @@ static UIAction *ApolloFeedAlbumAction(NSString *title, NSString *symbol, Apollo
     }];
 }
 
+static UIMenu *ApolloFeedAlbumBooruMenu(ApolloFeedAlbumMenuContext *context) {
+    NSDictionary *post = ApolloBooruSelection(context.link, YES, 0, nil, context.collection);
+    // The Duo supplies its actual rendered items separately. A compacted
+    // gallery view may have skipped a member, so require a matching identity.
+    NSURL *displayed = context.index < context.fallbackItems.count ? context.fallbackItems[context.index].URL : nil;
+    NSDictionary *selected = context.albumOverview || (context.fromDuo && context.collection && !displayed) ? nil : ApolloBooruSelection(context.link, NO,
+        (NSInteger)context.index, displayed, context.collection);
+    return ApolloBooruMenu(selected, post, context.presenter, ^(dispatch_block_t action) {
+        ApolloFeedAlbumAfterMenu(context, action);
+    });
+}
+
 static UIMenu *ApolloFeedAlbumMenu(ApolloFeedAlbumMenuContext *context) {
     // Provider albums may not carry native RDKGallery metadata. Resolve once
     // before choosing image/GIF/video actions, rather than treating an unknown
@@ -404,7 +418,8 @@ static UIMenu *ApolloFeedAlbumMenu(ApolloFeedAlbumMenuContext *context) {
                 if (error || context.index >= items.count) {
                     UIAction *unavailable = [UIAction actionWithTitle:@"Unable to Load Media" image:nil identifier:nil handler:^(__unused UIAction *action) {}];
                     unavailable.attributes = UIMenuElementAttributesDisabled;
-                    completion(@[unavailable]);
+                    UIMenu *booru = ApolloFeedAlbumBooruMenu(context);
+                    completion(booru ? @[unavailable, booru] : @[unavailable]);
                     return;
                 }
                 context.items = items;
@@ -416,6 +431,7 @@ static UIMenu *ApolloFeedAlbumMenu(ApolloFeedAlbumMenuContext *context) {
     // Each handler retains its immutable selection while executing. Deferred
     // actions are cleared before invocation by willEnd below.
     __weak ApolloFeedAlbumMenuContext *weakContext = context;
+    UIMenu *booru = ApolloFeedAlbumBooruMenu(context);
     UIAction *saveAll = ApolloFeedAlbumAction(@"Save All Media", @"square.and.arrow.down.on.square", context, ^{
         ApolloFeedAlbumMenuContext *live = weakContext;
         ApolloFeedAlbumResolve(live, ^(NSArray *items) { ApolloSaveAllMedia(items, live.presenter); });
@@ -433,7 +449,9 @@ static UIMenu *ApolloFeedAlbumMenu(ApolloFeedAlbumMenuContext *context) {
             sheet.popoverPresentationController.sourceRect = anchor.bounds;
             [live.presenter presentViewController:sheet animated:YES completion:nil];
         });
-        return [UIMenu menuWithTitle:@"" children:@[copy, saveAll, share]];
+        NSArray *children = @[copy, saveAll, share];
+        if (booru) children = [children arrayByAddingObject:booru];
+        return [UIMenu menuWithTitle:@"" children:children];
     }
     ApolloSaveAllMediaItem *item = context.index < context.items.count ? context.items[context.index] : nil;
     BOOL video = item.isVideo;
@@ -494,7 +512,9 @@ static UIMenu *ApolloFeedAlbumMenu(ApolloFeedAlbumMenuContext *context) {
         sheet.popoverPresentationController.sourceRect = anchor.bounds;
         [live.presenter presentViewController:sheet animated:YES completion:nil];
     });
-    return [UIMenu menuWithTitle:@"" children:context.collection ? @[copy, save, saveAll, share] : @[copy, save, share]];
+    NSArray *children = context.collection ? @[copy, save, saveAll, share] : @[copy, save, share];
+    if (booru) children = [children arrayByAddingObject:booru];
+    return [UIMenu menuWithTitle:@"" children:children];
 }
 
 id ApolloFeedMediaMenuSession(id link, NSUInteger index, BOOL album, UIViewController *presenter, UIView *sourceView,
@@ -503,6 +523,7 @@ id ApolloFeedMediaMenuSession(id link, NSUInteger index, BOOL album, UIViewContr
     context.link = link;
     context.index = index;
     context.collection = album;
+    context.fromDuo = YES;
     context.presenter = presenter;
     context.sourceView = sourceView;
     context.fallbackItems = fallbackItems;
