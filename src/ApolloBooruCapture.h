@@ -1,14 +1,28 @@
 #import <Foundation/Foundation.h>
 
 NS_ASSUME_NONNULL_BEGIN
+
+@interface ApolloBooruOperation : NSObject
+// All operation transitions are on the main queue. Cancels the live request
+// and prevents delayed status sends and their callbacks.
+- (void)cancel;
+@end
+
 __BEGIN_DECLS
 
 // Returns the immutable capture scope. For a selected Reddit gallery image,
 // displayedURL (when available) identifies the actual displayed member even
 // if the view has omitted another gallery member.
-NSDictionary *_Nullable ApolloBooruSelection(id link, BOOL wholePost, NSInteger index,
+NSDictionary *_Nullable ApolloBooruSelection(id link, NSDictionary *_Nullable sourcePost, BOOL wholePost, NSInteger index,
                                              NSURL *_Nullable displayedURL, BOOL collection);
 NSURL *_Nullable ApolloBooruEndpoint(NSString *origin);
+NSString *_Nullable ApolloBooruContextURL(id _Nullable value);
+NSString *_Nullable ApolloBooruPendingRequestKey(NSDictionary *selection, NSURL *fast, NSURL *home);
+
+// The same session factory is used by the production transport and native
+// loopback redirect qualification. Its delegate refuses every redirect.
+NSURLSession *ApolloBooruSession(NSURLSessionConfiguration *configuration);
+
 
 // The same request dictionary, including requestId, goes through either route.
 // Completion is on the main queue. A nil receipt means acceptance is unknown.
@@ -19,7 +33,7 @@ void ApolloBooruSend(NSDictionary *request, NSURL *fast, NSURL *home, NSString *
 // After native acceptance, follow the same request using read-only status.
 // The receipt callback receives the initial and final standing (or a failed
 // status read). Intermediate unchanged pending states need no new UI notice.
-void ApolloBooruSendFollowingStatus(NSDictionary *request, NSURL *fast, NSURL *home, NSString *bearer,
+ApolloBooruOperation *ApolloBooruSendFollowingStatus(NSDictionary *request, NSURL *fast, NSURL *home, NSString *bearer,
                                     NSURLSessionConfiguration *configuration, NSTimeInterval interval,
                                     void (^receipt)(NSDictionary *_Nullable receipt, NSInteger status, BOOL finished));
 

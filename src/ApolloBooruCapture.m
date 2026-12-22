@@ -1,5 +1,6 @@
 #import "ApolloBooruCapture.h"
 #import <objc/message.h>
+#import <CommonCrypto/CommonDigest.h>
 
 static id BooruProperty(id object, SEL selector) {
     return [object respondsToSelector:selector] ? ((id (*)(id, SEL))objc_msgSend)(object, selector) : nil;
@@ -43,52 +44,153 @@ static NSString *BooruGalleryID(id member) {
     return [mediaID isKindOfClass:NSString.class] && [mediaID length] ? mediaID : nil;
 }
 
-NSDictionary *ApolloBooruSelection(id link, BOOL wholePost, NSInteger index, NSURL *displayedURL, BOOL collection) {
+static NSString *BooruMatch(NSString *value, NSString *pattern) {
+    NSRegularExpression *regex = [NSRegularExpression regularExpressionWithPattern:pattern options:0 error:nil];
+    NSTextCheckingResult *match = [regex firstMatchInString:value options:0 range:NSMakeRange(0, value.length)];
+    if (!match || match.numberOfRanges < 2) return nil;
+    return [value substringWithRange:[match rangeAtIndex:1]];
+}
+
+static BOOL BooruPositiveID(NSString *value) {
+    return value.length && value.longLongValue > 0 && [[NSString stringWithFormat:@"%lld", value.longLongValue] isEqual:value];
+}
+
+// Match the receiver's CaptureContext public post/creator identities. All
+// other paths and query parameters are private or unclassified by default.
+NSString *ApolloBooruContextURL(id value) {
+    NSURLComponents *parts = BooruHTTPSComponents(value);
+    if (!parts) return nil;
+    NSString *host = parts.host.lowercaseString;
+    NSString *path = parts.percentEncodedPath ?: @"";
+    NSString *identifier;
+    if (!parts.port) {
+        if ([@[@"gelbooru.com", @"www.gelbooru.com"] containsObject:host] && [path isEqual:@"/index.php"]) {
+            NSMutableDictionary *query = [NSMutableDictionary dictionary];
+            for (NSURLQueryItem *item in parts.queryItems) {
+                if (!query[item.name] && item.value) query[item.name] = item.value;
+            }
+            identifier = query[@"id"];
+            if ([query[@"page"] isEqual:@"post"] && [query[@"s"] isEqual:@"view"] && BooruPositiveID(identifier))
+                return [@"https://gelbooru.com/index.php?page=post&s=view&id=" stringByAppendingString:identifier];
+        } else if ([@[@"pixiv.net", @"www.pixiv.net"] containsObject:host]) {
+            identifier = BooruMatch(path, @"^/(?:en/)?artworks/([1-9][0-9]*)/?$");
+            if (BooruPositiveID(identifier)) return [@"https://www.pixiv.net/artworks/" stringByAppendingString:identifier];
+            NSString *creator = BooruMatch(path, @"^/(?:en/)?(users/[0-9]+(?:/(?:artworks|illustrations|manga))?)/?$");
+            if (creator) return [@"https://www.pixiv.net/" stringByAppendingString:creator];
+        } else if ([@[@"reddit.com", @"www.reddit.com", @"old.reddit.com", @"new.reddit.com", @"np.reddit.com", @"redd.it"] containsObject:host]) {
+            identifier = [host isEqual:@"redd.it"] ? BooruMatch(path, @"^/([a-z0-9]+)/?$") :
+                (BooruMatch(path, @"^/(?:(?:r|u|user)/[A-Za-z0-9_]+/)?comments/([a-z0-9]+)(?:/[^/]+)?/?$") ?: BooruMatch(path, @"^/gallery/([a-z0-9]+)/?$"));
+            if (identifier) return [NSString stringWithFormat:@"https://www.reddit.com/comments/%@/", identifier];
+        } else if ([@[@"x.com", @"www.x.com", @"mobile.x.com", @"twitter.com", @"www.twitter.com", @"mobile.twitter.com"] containsObject:host]) {
+            identifier = BooruMatch(path, @"^/(?:[A-Za-z0-9_]{1,15}|i/web)/status/([1-9][0-9]{0,18})(?:/(?:photo|video)/[1-9][0-9]*)?/?$");
+            if (BooruPositiveID(identifier)) return [@"https://x.com/i/web/status/" stringByAppendingString:identifier];
+        } else if ([@[@"nhentai.net", @"www.nhentai.net"] containsObject:host]) {
+            identifier = BooruMatch(path, @"^/g/([1-9][0-9]*)/?$");
+            if (BooruPositiveID(identifier)) return [NSString stringWithFormat:@"https://nhentai.net/g/%@/", identifier];
+        } else if ([host isEqual:@"fanbox.cc"] || [host hasSuffix:@".fanbox.cc"]) {
+            NSString *creator = BooruMatch(host, @"^([a-z0-9_-]+)\\.fanbox\\.cc$");
+            if ([host isEqual:@"fanbox.cc"] || [host isEqual:@"www.fanbox.cc"]) {
+                creator = BooruMatch(path, @"^/@([a-z0-9_-]+)(?:/.*)?$");
+                if (creator) path = [path substringFromIndex:2 + creator.length];
+            }
+            if (creator && ![creator isEqual:@"www"]) {
+                NSString *base = [NSString stringWithFormat:@"https://%@.fanbox.cc/", creator];
+                identifier = BooruMatch(path, @"^/posts/([1-9][0-9]*)/?$");
+                if (BooruPositiveID(identifier)) return [base stringByAppendingFormat:@"posts/%@", identifier];
+                if ([@[@"", @"/", @"/posts", @"/posts/"] containsObject:path]) return base;
+            }
+        } else if (BooruMatch(host, @"^((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.)+[a-z][a-z0-9-]*[a-z0-9])$") &&
+                   ![host hasSuffix:@".local"] && ![host hasSuffix:@".localhost"] && ![host hasSuffix:@".internal"]) {
+            identifier = BooruMatch(path, @"^/(?:@[A-Za-z0-9_]+(?:@[A-Za-z0-9.-]+)?|(?:web/)?statuses|users/[A-Za-z0-9_]+(?:@[A-Za-z0-9.-]+)?/statuses)/([1-9][0-9]{0,39})/?$");
+            if (identifier) return [NSString stringWithFormat:@"https://%@/statuses/%@", host, identifier];
+        }
+    }
+    parts.path = @"";
+    parts.query = nil;
+    parts.fragment = nil;
+    parts.host = host;
+    return parts.URL.absoluteString;
+}
+
+NSString *ApolloBooruPendingRequestKey(NSDictionary *selection, NSURL *fast, NSURL *home) {
+    NSDictionary *identity = @{@"selection": selection, @"fast": fast.absoluteString, @"home": home.absoluteString};
+    NSData *canonical = [NSJSONSerialization dataWithJSONObject:identity options:NSJSONWritingSortedKeys error:nil];
+    if (!canonical) return nil;
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(canonical.bytes, (CC_LONG)canonical.length, digest);
+    NSMutableString *key = [NSMutableString stringWithCapacity:CC_SHA256_DIGEST_LENGTH * 2];
+    for (NSUInteger i = 0; i < sizeof(digest); i++) [key appendFormat:@"%02x", digest[i]];
+    return key;
+}
+
+static NSString *BooruRedditImageID(NSURL *url) {
+    if (![@[@"i.redd.it", @"preview.redd.it"] containsObject:url.host.lowercaseString ?: @""]) return nil;
+    return url.lastPathComponent.stringByDeletingPathExtension;
+}
+
+NSDictionary *ApolloBooruSelection(id link, NSDictionary *sourcePost, BOOL wholePost, NSInteger index, NSURL *displayedURL, BOOL collection) {
     // The existing media menus resolve crossposts to the original media post.
     NSMutableArray *seen = [NSMutableArray array];
     while (link && ![seen containsObject:link]) {
         [seen addObject:link];
         id parent = BooruProperty(link, @selector(crosspostParent));
         if (!parent || [seen containsObject:parent]) break;
+        id parents = sourcePost[@"crosspost_parent_list"];
+        sourcePost = [parents isKindOfClass:NSArray.class] && [[parents firstObject] isKindOfClass:NSDictionary.class] ? [parents firstObject] : nil;
         link = parent;
     }
     NSString *post = BooruPostURL(link);
     if (!post) return nil;
     NSMutableDictionary *selection = [@{@"url": post} mutableCopy];
-    NSURLComponents *context = BooruHTTPSComponents(BooruProperty(link, @selector(URL)));
-    context.query = nil;
-    context.fragment = nil;
-    if (context.URL && ![context.URL.absoluteString isEqual:post]) selection[@"context_url"] = context.URL.absoluteString;
+    NSString *context = ApolloBooruContextURL(sourcePost[@"url_overridden_by_dest"] ?: sourcePost[@"url"] ?: BooruProperty(link, @selector(URL)));
+    if (context && ![context isEqual:post]) selection[@"context_url"] = context;
     if (wholePost) return selection;
 
-    id order = BooruProperty(link, @selector(galleryData));
+    id order = sourcePost[@"gallery_data"] ?: BooruProperty(link, @selector(galleryData));
     if ([order isKindOfClass:NSDictionary.class]) order = order[@"items"];
     NSArray *members = [order isKindOfClass:NSArray.class] ? order : nil;
-    if (!members.count) return collection || index != 0 ? nil : selection;
+    id nativeGallery = BooruProperty(link, @selector(gallery));
+    id nativeItems = BooruProperty(nativeGallery, @selector(items));
+    if (!members.count) {
+        // A rendered count of one does not prove a single source attachment.
+        // Require positive source JSON evidence for a direct image post; a
+        // gallery thumbnail can itself have a direct i.redd.it URL.
+        if (collection || index != 0 || [sourcePost[@"is_gallery"] boolValue] || sourcePost[@"gallery_data"] ||
+            sourcePost[@"media_metadata"] || order || nativeGallery) return nil;
+        BOOL imagePost = [sourcePost[@"post_hint"] isEqual:@"image"] ||
+            ([sourcePost[@"is_gallery"] isKindOfClass:NSNumber.class] && ![sourcePost[@"is_gallery"] boolValue]);
+        if (!imagePost) return nil;
+        id original = sourcePost[@"url_overridden_by_dest"] ?: sourcePost[@"url"] ?: BooruProperty(link, @selector(URL));
+        NSURL *originalURL = [original isKindOfClass:NSURL.class] ? original : ([original isKindOfClass:NSString.class] ? [NSURL URLWithString:original] : nil);
+        NSString *stem = BooruRedditImageID(originalURL);
+        BOOL direct = stem.length && [originalURL.host.lowercaseString isEqual:@"i.redd.it"] &&
+            [@[@"jpg", @"jpeg", @"png", @"webp", @"gif"] containsObject:originalURL.pathExtension.lowercaseString ?: @""];
+        if (direct && (!displayedURL || [stem isEqual:BooruRedditImageID(displayedURL)])) return selection;
+        // A non-Reddit direct file can also be a genuinely single image. The
+        // source must positively identify an image post and the view must
+        // identify that same linked file, rather than a provider album.
+        if ([sourcePost[@"post_hint"] isEqual:@"image"] && [originalURL isEqual:displayedURL] &&
+            [@[@"jpg", @"jpeg", @"png", @"webp", @"gif"] containsObject:originalURL.pathExtension.lowercaseString ?: @""]) return selection;
+        return nil;
+    }
 
     if (!displayedURL) {
-        id nativeGallery = BooruProperty(link, @selector(gallery));
-        id nativeItems = BooruProperty(nativeGallery, @selector(items));
         if ([nativeItems isKindOfClass:NSArray.class] && [nativeItems count]) {
             if (index < 0 || (NSUInteger)index >= [nativeItems count]) return nil;
             id nativeImage = BooruProperty(nativeItems[index], @selector(image));
             id imageURL = BooruProperty(nativeImage, @selector(url));
             if ([imageURL isKindOfClass:NSURL.class]) displayedURL = imageURL;
-            else if ([nativeItems count] != members.count) return nil;
         }
     }
-    if (displayedURL) {
-        // The Duo may omit unrenderable members. Match the filename stem back
-        // to the actual Reddit metadata, never use its compacted view index.
-        NSString *host = displayedURL.host.lowercaseString;
-        if (![@[@"i.redd.it", @"preview.redd.it"] containsObject:host ?: @""]) return nil;
-        NSString *stem = displayedURL.lastPathComponent.stringByDeletingPathExtension;
-        index = NSNotFound;
-        for (NSUInteger page = 0; page < members.count; page++) {
-            if ([BooruGalleryID(members[page]) isEqual:stem]) {
-                if (index != NSNotFound) return nil;
-                index = (NSInteger)page;
-            }
+    // The renderer may omit unrenderable members. Match the actual displayed
+    // filename stem against the source order; never use a bare view position.
+    NSString *stem = BooruRedditImageID(displayedURL);
+    if (!stem.length) return nil;
+    index = NSNotFound;
+    for (NSUInteger page = 0; page < members.count; page++) {
+        if ([BooruGalleryID(members[page]) isEqual:stem]) {
+            if (index != NSNotFound) return nil;
+            index = (NSInteger)page;
         }
     }
     if (index < 0 || (NSUInteger)index >= members.count) return nil;
@@ -110,6 +212,26 @@ NSDictionary *ApolloBooruSelection(id link, BOOL wholePost, NSInteger index, NSU
 }
 @end
 
+NSURLSession *ApolloBooruSession(NSURLSessionConfiguration *configuration) {
+    configuration.HTTPCookieStorage = nil;
+    configuration.HTTPShouldSetCookies = NO;
+    configuration.URLCredentialStorage = nil;
+    configuration.URLCache = nil;
+    return [NSURLSession sessionWithConfiguration:configuration delegate:[ApolloBooruNoRedirect new] delegateQueue:nil];
+}
+
+@interface ApolloBooruOperation ()
+@property (nonatomic, strong) NSURLSession *session;
+@property (nonatomic) BOOL cancelled;
+@end
+
+@implementation ApolloBooruOperation
+- (void)cancel {
+    self.cancelled = YES;
+    [self.session invalidateAndCancel];
+}
+@end
+
 static BOOL BooruConnectionFailure(NSError *error) {
     if (![error.domain isEqual:NSURLErrorDomain]) return NO;
     switch (error.code) {
@@ -124,42 +246,51 @@ static BOOL BooruConnectionFailure(NSError *error) {
 }
 
 static void BooruSendRoute(NSDictionary *intent, NSData *body, NSURL *endpoint, NSURL *fallback, NSString *bearer,
-                           NSURLSession *session, void (^completion)(NSDictionary *, NSInteger)) {
+                           ApolloBooruOperation *operation, void (^completion)(NSDictionary *, NSInteger)) {
+    if (operation.cancelled) return;
     NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:endpoint cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:15];
     request.HTTPMethod = @"POST";
     request.HTTPBody = body;
     [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
     [request setValue:[@"Bearer " stringByAppendingString:bearer] forHTTPHeaderField:@"Authorization"];
-    [[session dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
-        if (fallback && BooruConnectionFailure(error)) {
-            BooruSendRoute(intent, body, fallback, nil, bearer, session, completion);
-            return;
-        }
-        NSInteger status = [response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)response).statusCode : 0;
-        id receipt = !error && status >= 200 && status < 300 && data.length ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
-        if (![receipt isKindOfClass:NSDictionary.class] || ![receipt[@"requestId"] isEqual:intent[@"requestId"]] ||
-            ![receipt[@"url"] isEqual:intent[@"url"]] ||
-            ![(receipt[@"page"] ?: NSNull.null) isEqual:(intent[@"page"] ?: NSNull.null)] ||
-            ![(receipt[@"attachment_id"] ?: NSNull.null) isEqual:(intent[@"attachment_id"] ?: NSNull.null)] ||
-            ![receipt[@"state"] isKindOfClass:NSString.class]) receipt = nil;
-        [session finishTasksAndInvalidate];
-        dispatch_async(dispatch_get_main_queue(), ^{ completion(receipt, status); });
+    [[operation.session dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (operation.cancelled) return;
+            if (fallback && BooruConnectionFailure(error)) {
+                BooruSendRoute(intent, body, fallback, nil, bearer, operation, completion);
+                return;
+            }
+            NSInteger status = [response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)response).statusCode : 0;
+            id receipt = !error && status >= 200 && status < 300 && data.length ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+            if (![receipt isKindOfClass:NSDictionary.class] || ![receipt[@"requestId"] isEqual:intent[@"requestId"]] ||
+                ![receipt[@"url"] isEqual:intent[@"url"]] ||
+                ![(receipt[@"page"] ?: NSNull.null) isEqual:(intent[@"page"] ?: NSNull.null)] ||
+                ![(receipt[@"attachment_id"] ?: NSNull.null) isEqual:(intent[@"attachment_id"] ?: NSNull.null)] ||
+                ![receipt[@"state"] isKindOfClass:NSString.class]) receipt = nil;
+            completion(receipt, status);
+        });
     }] resume];
+}
+
+static void BooruSend(NSDictionary *request, NSURL *fast, NSURL *home, NSString *bearer,
+                      ApolloBooruOperation *operation, void (^completion)(NSDictionary *, NSInteger)) {
+    if (operation.cancelled) return;
+    NSData *body = [NSJSONSerialization dataWithJSONObject:request options:0 error:nil];
+    if (!body || !bearer.length || !BooruHTTPSComponents(fast) || !BooruHTTPSComponents(home)) {
+        dispatch_async(dispatch_get_main_queue(), ^{ if (!operation.cancelled) completion(nil, 0); });
+        return;
+    }
+    BooruSendRoute(request, body, fast, [fast isEqual:home] ? nil : home, bearer, operation, completion);
 }
 
 void ApolloBooruSend(NSDictionary *request, NSURL *fast, NSURL *home, NSString *bearer,
                      NSURLSessionConfiguration *configuration, void (^completion)(NSDictionary *, NSInteger)) {
-    NSData *body = [NSJSONSerialization dataWithJSONObject:request options:0 error:nil];
-    if (!body || !bearer.length || !BooruHTTPSComponents(fast) || !BooruHTTPSComponents(home)) {
-        dispatch_async(dispatch_get_main_queue(), ^{ completion(nil, 0); });
-        return;
-    }
-    configuration.HTTPCookieStorage = nil;
-    configuration.HTTPShouldSetCookies = NO;
-    configuration.URLCredentialStorage = nil;
-    configuration.URLCache = nil;
-    NSURLSession *session = [NSURLSession sessionWithConfiguration:configuration delegate:[ApolloBooruNoRedirect new] delegateQueue:nil];
-    BooruSendRoute(request, body, fast, [fast isEqual:home] ? nil : home, bearer, session, completion);
+    ApolloBooruOperation *operation = [ApolloBooruOperation new];
+    operation.session = ApolloBooruSession(configuration);
+    BooruSend(request, fast, home, bearer, operation, ^(NSDictionary *receipt, NSInteger status) {
+        [operation.session finishTasksAndInvalidate];
+        completion(receipt, status);
+    });
 }
 
 static BOOL BooruReceiptPending(NSDictionary *receipt) {
@@ -169,22 +300,29 @@ static BOOL BooruReceiptPending(NSDictionary *receipt) {
 }
 
 static void BooruFollow(NSDictionary *request, NSURL *fast, NSURL *home, NSString *bearer,
-                        NSURLSessionConfiguration *configuration, NSTimeInterval interval, BOOL initial,
+                        ApolloBooruOperation *operation, NSTimeInterval interval, BOOL initial,
                         void (^callback)(NSDictionary *, NSInteger, BOOL)) {
-    ApolloBooruSend(request, fast, home, bearer, configuration, ^(NSDictionary *receipt, NSInteger status) {
+    BooruSend(request, fast, home, bearer, operation, ^(NSDictionary *receipt, NSInteger status) {
         BOOL pending = BooruReceiptPending(receipt);
         if (initial || !pending) callback(receipt, status, !pending);
-        if (!pending) return;
+        if (operation.cancelled) return;
+        if (!pending) {
+            [operation.session finishTasksAndInvalidate];
+            return;
+        }
         NSMutableDictionary *statusRequest = [request mutableCopy];
         statusRequest[@"action"] = @"status";
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(interval * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            BooruFollow(statusRequest, fast, home, bearer, configuration, interval, NO, callback);
+            if (!operation.cancelled) BooruFollow(statusRequest, fast, home, bearer, operation, interval, NO, callback);
         });
     });
 }
 
-void ApolloBooruSendFollowingStatus(NSDictionary *request, NSURL *fast, NSURL *home, NSString *bearer,
+ApolloBooruOperation *ApolloBooruSendFollowingStatus(NSDictionary *request, NSURL *fast, NSURL *home, NSString *bearer,
                                     NSURLSessionConfiguration *configuration, NSTimeInterval interval,
                                     void (^receipt)(NSDictionary *, NSInteger, BOOL)) {
-    BooruFollow(request, fast, home, bearer, configuration, interval, YES, receipt);
+    ApolloBooruOperation *operation = [ApolloBooruOperation new];
+    operation.session = ApolloBooruSession(configuration);
+    BooruFollow(request, fast, home, bearer, operation, interval, YES, receipt);
+    return operation;
 }
