@@ -10,6 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 class Receiver(BaseHTTPRequestHandler):
     requests = []
     redirects = []
+    pair_requests = []
 
     def log_message(self, *_):
         pass
@@ -29,7 +30,12 @@ class Receiver(BaseHTTPRequestHandler):
             return
         try:
             assert self.path == "/companion/v1/capture"
-            assert self.headers["Authorization"] == "Bearer generated-fixture-token"
+            bearer = self.headers["Authorization"]
+            fixture_pairs = {
+                "Bearer generated-pair-a-e2ff96fc-974f-4e8d-a5a2-f03a5133b1a7": "A",
+                "Bearer generated-pair-b-579dfaa7-4e0c-4c45-9aa4-a16637651ee7": "B",
+            }
+            assert bearer == "Bearer generated-fixture-token" or bearer in fixture_pairs
             assert self.headers["Content-Type"] == "application/json"
             request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             assert request["url"] == "https://www.reddit.com/comments/abc123/"
@@ -39,14 +45,26 @@ class Receiver(BaseHTTPRequestHandler):
                 expected |= {"page", "attachment_id"}
                 assert request["page"] == 6 and request["attachment_id"] == "media6"
             assert set(request) == expected
-            self.requests.append(request)
             status = 409 if request["requestId"] == "fixture-conflict" else 200
             receipt = {key: request[key] for key in ("requestId", "url", "page", "attachment_id") if key in request}
-            receipt["state"] = "pending" if request["requestId"] == "fixture-image-1" and request["action"] == "submit" else "accepted"
-            if request["requestId"] == "fixture-late-mismatch" and request["action"] == "status":
-                receipt["state"] = "failed"
-            if request["requestId"] == "fixture-wrong-id":
-                receipt["attachment_id"] = "different-media"
+            if bearer in fixture_pairs:
+                pair = fixture_pairs[bearer]
+                self.pair_requests.append((pair, request))
+                # The actual receiver may accept an absent intent on retry
+                # under a replacement pair. Deliberately allow that here;
+                # the client must prevent the wrong-pair request itself.
+                if request["action"] == "submit":
+                    status = 503 if pair == "A" else 200
+                    receipt["state"] = "failed"
+                else:
+                    receipt["state"] = "saved"
+            else:
+                self.requests.append(request)
+                receipt["state"] = "pending" if request["requestId"] == "fixture-image-1" and request["action"] == "submit" else "accepted"
+                if request["requestId"] == "fixture-late-mismatch" and request["action"] == "status":
+                    receipt["state"] = "failed"
+                if request["requestId"] == "fixture-wrong-id":
+                    receipt["attachment_id"] = "different-media"
             data = json.dumps(receipt).encode()
         except (AssertionError, KeyError, ValueError):
             status, data = 400, b"invalid generated capture request"
@@ -76,6 +94,14 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Receiver) as server:
             k: v for k, v in Receiver.requests[-2].items() if k != "action"
         }
         assert Receiver.redirects == ["/redirect-control", "/redirect-control-target", "/redirect-protected"]
+        assert [(pair, request["action"]) for pair, request in Receiver.pair_requests] == [
+            ("A", "submit"), ("B", "submit"), ("A", "retry"), ("B", "retry"),
+        ]
+        first_a, first_b, retry_a, retry_b = [request for _, request in Receiver.pair_requests]
+        assert first_a["requestId"] != first_b["requestId"]
+        assert {k: v for k, v in first_a.items() if k != "action"} == {k: v for k, v in retry_a.items() if k != "action"}
+        assert {k: v for k, v in first_b.items() if k != "action"} == {k: v for k, v in retry_b.items() if k != "action"}
+        print("Generated receiver observed two pairings, distinct occurrences, and zero cross-pair retries")
         print("Generated receiver observed both actions and identical retry scope")
     finally:
         server.shutdown()

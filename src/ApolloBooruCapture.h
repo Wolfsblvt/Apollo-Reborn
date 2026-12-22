@@ -17,7 +17,7 @@ NSDictionary *_Nullable ApolloBooruSelection(id link, NSDictionary *_Nullable so
                                              NSURL *_Nullable displayedURL, BOOL collection);
 NSURL *_Nullable ApolloBooruEndpoint(NSString *origin);
 NSString *_Nullable ApolloBooruContextURL(id _Nullable value);
-NSString *_Nullable ApolloBooruPendingRequestKey(NSDictionary *selection, NSURL *fast, NSURL *home);
+NSString *_Nullable ApolloBooruPendingRequestKey(NSDictionary *selection);
 
 // The same session factory is used by the production transport and native
 // loopback redirect qualification. Its delegate refuses every redirect.
@@ -35,6 +35,15 @@ void ApolloBooruSend(NSDictionary *request, NSURL *fast, NSURL *home, NSString *
 // status read). Intermediate unchanged pending states need no new UI notice.
 ApolloBooruOperation *ApolloBooruSendFollowingStatus(NSDictionary *request, NSURL *fast, NSURL *home, NSString *bearer,
                                     NSURLSessionConfiguration *configuration, NSTimeInterval interval,
+                                    void (^receipt)(NSDictionary *_Nullable receipt, NSInteger status, BOOL finished));
+
+// Normal capture entrance. Retains an opaque selection and pairing binding
+// before any request. A mismatch returns nil and makes no network request
+// unless the user explicitly chose a new occurrence in the current pairing.
+// Confirmed saved receipts remove only their own retained occurrence.
+ApolloBooruOperation *_Nullable ApolloBooruStartCapture(NSUserDefaults *defaults, NSDictionary *selection,
+                                    NSURL *fast, NSURL *home, NSString *bearer, BOOL explicitNewOccurrence,
+                                    BOOL *pairingMismatch, NSURLSessionConfiguration *configuration, NSTimeInterval interval,
                                     void (^receipt)(NSDictionary *_Nullable receipt, NSInteger status, BOOL finished));
 
 __END_DECLS
