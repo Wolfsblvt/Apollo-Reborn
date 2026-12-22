@@ -15,6 +15,7 @@
 #import "ApolloMediaAutoplay.h"
 #import "ApolloFeedMediaMenu.h"
 #import "ApolloBooruActions.h"
+#import "ApolloGallerySource.h"
 
 // This is our own carousel class. Its native-open helper also serves its
 // ordinary tap recognizer, including the correct index for pages beyond 3.
@@ -22,6 +23,7 @@
 @property (nonatomic, readonly) NSInteger currentIndex;
 @property (nonatomic, readonly) BOOL contentIsObscured;
 @property (nonatomic, readonly) NSArray<UIImageView *> *imageViews;
+@property (nonatomic, readonly) NSArray<NSDictionary *> *items;
 - (void)apollo_openPageAtIndex:(NSInteger)index;
 @end
 
@@ -32,6 +34,7 @@
 // What the media's own viewer already resolved, for when the link can't be
 // (a text post's pictures, a post mixing text and media).
 @property (nonatomic, copy) NSArray<ApolloSaveAllMediaItem *> *fallbackItems;
+@property (nonatomic, copy) NSURL *displayedURL;
 @property (nonatomic, strong) UIImage *previewImage;
 @property (nonatomic, weak) UIViewController *presenter;
 @property (nonatomic, weak) UIView *sourceView;
@@ -230,6 +233,7 @@ static ApolloFeedAlbumMenuContext *ApolloFeedAlbumContext(UIContextMenuInteracti
                 context.sourceView = page;
                 context.previewImage = page.image;
                 context.carousel = carousel;
+                if (index < carousel.items.count) context.displayedURL = carousel.items[index][@"previewURL"];
                 break;
             }
             if (!context.sourceView) return nil;
@@ -392,12 +396,12 @@ static UIAction *ApolloFeedAlbumAction(NSString *title, NSString *symbol, Apollo
 }
 
 static UIMenu *ApolloFeedAlbumBooruMenu(ApolloFeedAlbumMenuContext *context) {
-    NSDictionary *post = ApolloBooruSelection(context.link, YES, 0, nil, context.collection);
-    // The Duo supplies its actual rendered items separately. A compacted
-    // gallery view may have skipped a member, so require a matching identity.
-    NSURL *displayed = context.index < context.fallbackItems.count ? context.fallbackItems[context.index].URL : nil;
-    NSDictionary *selected = context.albumOverview || (context.fromDuo && context.collection && !displayed) ? nil : ApolloBooruSelection(context.link, NO,
-        (NSInteger)context.index, displayed, context.collection);
+    NSDictionary *source = ApolloGallerySourcePostForLink(context.link);
+    NSDictionary *post = ApolloBooruSelection(context.link, source, YES, 0, nil, context.collection);
+    // The Duo and carousel supply the actual displayed URL before a possible
+    // deferred media resolution. Do not reinterpret a compacted index.
+    NSDictionary *selected = context.albumOverview || (context.fromDuo && !context.displayedURL) ? nil : ApolloBooruSelection(context.link, source, NO,
+        (NSInteger)context.index, context.displayedURL, context.collection);
     return ApolloBooruMenu(selected, post, context.presenter, ^(dispatch_block_t action) {
         ApolloFeedAlbumAfterMenu(context, action);
     });
@@ -518,7 +522,7 @@ static UIMenu *ApolloFeedAlbumMenu(ApolloFeedAlbumMenuContext *context) {
 }
 
 id ApolloFeedMediaMenuSession(id link, NSUInteger index, BOOL album, UIViewController *presenter, UIView *sourceView,
-                              NSArray<ApolloSaveAllMediaItem *> *fallbackItems) {
+                              NSArray<ApolloSaveAllMediaItem *> *fallbackItems, NSURL *displayedURL) {
     ApolloFeedAlbumMenuContext *context = [ApolloFeedAlbumMenuContext new];
     context.link = link;
     context.index = index;
@@ -527,6 +531,7 @@ id ApolloFeedMediaMenuSession(id link, NSUInteger index, BOOL album, UIViewContr
     context.presenter = presenter;
     context.sourceView = sourceView;
     context.fallbackItems = fallbackItems;
+    context.displayedURL = displayedURL;
     if (!link) context.items = fallbackItems;
     return context;
 }

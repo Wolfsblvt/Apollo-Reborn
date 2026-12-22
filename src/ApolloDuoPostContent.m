@@ -351,8 +351,9 @@ static BOOL ApolloDuoPostContentStartsMuted(void) {
                 break;
             }
         }
+        ApolloGalleryItem *displayed = (NSUInteger)index < content.feed.items.count ? content.feed.items[index] : nil;
         id session = ApolloFeedMediaMenuSession(content.link, (NSUInteger)index, content.feed.items.count > 1,
-                                                presenter, sourceView, items);
+                                                presenter, sourceView, items, displayed.imageURL);
         UIMenu *menu = ApolloFeedMediaMenuForSession(session);
         // Each menu ends its own session: the next hold can ask for a menu
         // while this one is still closing.

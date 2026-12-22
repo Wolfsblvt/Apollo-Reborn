@@ -6,6 +6,7 @@
 static CFStringRef const BooruService = CFSTR("app.apolloreborn.booru-capture");
 static CFStringRef const BooruAccount = CFSTR("capture-configuration");
 static NSString *const BooruPendingKey = @"WolfBooruPendingCaptures";
+static NSMutableDictionary<NSString *, ApolloBooruOperation *> *BooruInFlight;
 
 static NSDictionary *BooruConfiguration(void) {
     CFDictionaryRef query = ApolloCreateGenericPasswordDataQuery(BooruService, BooruAccount);
@@ -50,7 +51,8 @@ static void BooruConfigure(UIViewController *presenter, void (^ready)(NSDictiona
         NSString *fast = [fields[0].text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
         NSString *home = [fields[1].text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
         NSString *token = [fields[2].text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-        if (!token.length) token = existing[@"token"];
+        NSDictionary *previous = BooruConfiguration();
+        if (!token.length) token = previous[@"token"];
         if (!ApolloBooruEndpoint(fast) || !ApolloBooruEndpoint(home) || !token.length ||
             [token rangeOfCharacterFromSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].location != NSNotFound ||
             [token rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound) {
@@ -63,6 +65,13 @@ static void BooruConfigure(UIViewController *presenter, void (^ready)(NSDictiona
             ApolloShowToastWithStyle(@"Couldn't save Booru settings", @"Keychain write failed. Try again.", ApolloToastStyleError, nil);
             return;
         }
+        if (![previous isEqual:configuration]) {
+            // Successful replacement closes the old credential's status and
+            // fallback paths. Leave retained request IDs available for an
+            // explicit recovery of the same selection and destination.
+            for (ApolloBooruOperation *operation in BooruInFlight.allValues) [operation cancel];
+            [BooruInFlight removeAllObjects];
+        }
         if (ready) ready(configuration);
         else ApolloShowToast(@"Booru settings saved");
     }]];
@@ -72,8 +81,6 @@ static void BooruConfigure(UIViewController *presenter, void (^ready)(NSDictiona
 // All receipt state is handled on the main queue. Retain the exact selection
 // and request ID before sending, so reselecting after an interruption retries
 // the same operation. The configured destination is part of that identity.
-static NSMutableSet<NSString *> *BooruInFlight;
-
 static void BooruCapture(NSDictionary *selection, NSDictionary *configuration) {
     NSURL *fast = ApolloBooruEndpoint(configuration[@"fast"]);
     NSURL *home = ApolloBooruEndpoint(configuration[@"home"]);
@@ -82,12 +89,10 @@ static void BooruCapture(NSDictionary *selection, NSDictionary *configuration) {
         ApolloShowToastWithStyle(@"Booru setup incomplete", @"Open Booru settings to configure capture.", ApolloToastStyleError, nil);
         return;
     }
-    NSDictionary *identity = @{@"selection": selection, @"fast": fast.absoluteString, @"home": home.absoluteString};
-    NSData *keyData = [NSJSONSerialization dataWithJSONObject:identity options:NSJSONWritingSortedKeys error:nil];
-    NSString *key = [[NSString alloc] initWithData:keyData encoding:NSUTF8StringEncoding];
+    NSString *key = ApolloBooruPendingRequestKey(selection, fast, home);
     if (!key) return;
-    if (!BooruInFlight) BooruInFlight = [NSMutableSet set];
-    if ([BooruInFlight containsObject:key]) {
+    if (!BooruInFlight) BooruInFlight = [NSMutableDictionary dictionary];
+    if (BooruInFlight[key]) {
         ApolloShowToastWithStyle(@"Booru capture pending", @"Waiting for the receipt.", ApolloToastStyleInfo, nil);
         return;
     }
@@ -99,12 +104,11 @@ static void BooruCapture(NSDictionary *selection, NSDictionary *configuration) {
     request[@"requestId"] = requestID ?: NSUUID.UUID.UUIDString;
     pending[key] = request[@"requestId"];
     [defaults setObject:pending forKey:BooruPendingKey];
-    [BooruInFlight addObject:key];
     ApolloShowToastWithStyle(@"Adding to Booru…", nil, ApolloToastStyleInfo, nil);
 
     __block BOOL observedAcceptance = NO;
-    ApolloBooruSendFollowingStatus(request, fast, home, token, NSURLSessionConfiguration.ephemeralSessionConfiguration, 10, ^(NSDictionary *receipt, NSInteger status, BOOL finished) {
-        if (finished) [BooruInFlight removeObject:key];
+    BooruInFlight[key] = ApolloBooruSendFollowingStatus(request, fast, home, token, NSURLSessionConfiguration.ephemeralSessionConfiguration, 10, ^(NSDictionary *receipt, NSInteger status, BOOL finished) {
+        if (finished) [BooruInFlight removeObjectForKey:key];
         NSString *state = receipt[@"state"];
         if ([state isEqual:@"saved"] && ![receipt[@"source_retryable"] boolValue] && ![receipt[@"source_retrying"] boolValue]) {
             NSMutableDictionary *current = [[defaults dictionaryForKey:BooruPendingKey] mutableCopy];

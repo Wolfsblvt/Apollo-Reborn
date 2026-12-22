@@ -15,6 +15,7 @@
 #import "ApolloClasses.h"
 #import "ApolloBooruActions.h"
 #import "ApolloFeedGalleryCarousel.h"
+#import "ApolloGallerySource.h"
 
 extern "C" CFArrayRef ApolloSaveAllMediaCopyURLs(const void *storage);
 
@@ -58,6 +59,14 @@ static NSArray<NSURL *> *ApolloSaveAllPageURLs(UIViewController *page) {
     if (offset < 0 || !next || ivar_getOffset(next) - offset != sizeof(void *)) return nil;
     const void *storage = (const uint8_t *)(__bridge const void *)page + offset;
     return CFBridgingRelease(ApolloSaveAllMediaCopyURLs(storage));
+}
+
+static NSURL *ApolloBooruDisplayedPageURL(UIViewController *page, NSInteger index) {
+    if (index < 0 || index == NSNotFound) return nil;
+    NSArray<ApolloSaveAllMediaItem *> *gallery = ApolloSaveAllMediaItemsFromGallery(ApolloObjectIvar(page, "foundRedditGallery"), nil);
+    if ((NSUInteger)index < gallery.count) return gallery[index].URL;
+    NSArray<NSURL *> *urls = ApolloSaveAllPageURLs(page);
+    return (NSUInteger)index < urls.count ? urls[index] : nil;
 }
 
 static ApolloSaveAllMenuContext *ApolloSaveAllContextForPage(UIViewController *page) {
@@ -362,10 +371,11 @@ static ApolloFullScreenImageMenu *ApolloFullScreenImageContext(UIViewController 
     context.source = source ?: page.view;
     context.album = ApolloSaveAllContextForPage(page);
     id link = ApolloObjectIvar(page, "link");
+    NSDictionary *sourcePost = ApolloGallerySourcePostForLink(link);
     NSInteger index = ApolloFeedGalleryNativeViewerIndex(viewer);
     BOOL collection = ApolloSaveAllMediaLinkHasCollection(link) || context.album != nil;
-    context.booruPost = ApolloBooruSelection(link, YES, 0, nil, collection);
-    context.booruImage = ApolloBooruSelection(link, NO, index, nil, collection);
+    context.booruPost = ApolloBooruSelection(link, sourcePost, YES, 0, nil, collection);
+    context.booruImage = ApolloBooruSelection(link, sourcePost, NO, index, ApolloBooruDisplayedPageURL(page, index), collection);
     sApolloFullScreenNativeMenuBuild++;
     @try {
         context.imageActions = ApolloNativeActionMenuCaptureController(context.source, ^{
@@ -494,10 +504,12 @@ static UIMenu *ApolloFullScreenWithoutSharing(UIMenu *menu) {
         UIMenu *menu = ApolloFullScreenWithoutSharing(ApolloNativeActionMenuBuildCaptured(controller));
         UIViewController *page = (UIViewController *)self;
         id link = ApolloObjectIvar(page, "link");
+        NSDictionary *sourcePost = ApolloGallerySourcePostForLink(link);
         BOOL collection = ApolloSaveAllMediaLinkHasCollection(link);
-        NSDictionary *post = ApolloBooruSelection(link, YES, 0, nil, collection);
-        NSDictionary *image = ApolloBooruSelection(link, NO,
-            ApolloFeedGalleryNativeViewerIndex(ApolloFullScreenCurrentViewer(page)), nil, collection);
+        NSDictionary *post = ApolloBooruSelection(link, sourcePost, YES, 0, nil, collection);
+        NSInteger index = ApolloFeedGalleryNativeViewerIndex(ApolloFullScreenCurrentViewer(page));
+        NSDictionary *image = ApolloBooruSelection(link, sourcePost, NO, index,
+            ApolloBooruDisplayedPageURL(page, index), collection);
         UIMenu *booru = ApolloBooruMenu(image, post, page, ^(dispatch_block_t action) {
             if (!ApolloNativeActionMenuPerformAfterDismissal(controller, action)) dispatch_async(dispatch_get_main_queue(), action);
         });

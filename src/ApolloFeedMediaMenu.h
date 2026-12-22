@@ -11,7 +11,8 @@ __BEGIN_DECLS
 // same order) stand in when it can't. Keep the session while its menu is up
 // and end it when the menu closes: a chosen action runs then, as in the feed.
 id ApolloFeedMediaMenuSession(id _Nullable link, NSUInteger index, BOOL album, UIViewController *presenter,
-                              UIView *sourceView, NSArray<ApolloSaveAllMediaItem *> *_Nullable fallbackItems);
+                              UIView *sourceView, NSArray<ApolloSaveAllMediaItem *> *_Nullable fallbackItems,
+                              NSURL *_Nullable displayedURL);
 UIMenu *ApolloFeedMediaMenuForSession(id session);
 void ApolloFeedMediaMenuSessionDidEnd(id _Nullable session);
 
