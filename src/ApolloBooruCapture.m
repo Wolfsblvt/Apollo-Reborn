@@ -112,15 +112,26 @@ NSString *ApolloBooruContextURL(id value) {
     return parts.URL.absoluteString;
 }
 
-NSString *ApolloBooruPendingRequestKey(NSDictionary *selection, NSURL *fast, NSURL *home) {
-    NSDictionary *identity = @{@"selection": selection, @"fast": fast.absoluteString, @"home": home.absoluteString};
-    NSData *canonical = [NSJSONSerialization dataWithJSONObject:identity options:NSJSONWritingSortedKeys error:nil];
+static NSString *BooruDigest(NSData *canonical) {
     if (!canonical) return nil;
     unsigned char digest[CC_SHA256_DIGEST_LENGTH];
     CC_SHA256(canonical.bytes, (CC_LONG)canonical.length, digest);
     NSMutableString *key = [NSMutableString stringWithCapacity:CC_SHA256_DIGEST_LENGTH * 2];
     for (NSUInteger i = 0; i < sizeof(digest); i++) [key appendFormat:@"%02x", digest[i]];
     return key;
+}
+
+NSString *ApolloBooruPendingRequestKey(NSDictionary *selection) {
+    NSData *canonical = [NSJSONSerialization dataWithJSONObject:selection options:NSJSONWritingSortedKeys error:nil];
+    return BooruDigest(canonical);
+}
+
+static NSString *BooruPairingBinding(NSString *bearer) {
+    if (![bearer isKindOfClass:NSString.class] || !bearer.length) return nil;
+    // Capture credentials are high-entropy pairing tokens. Domain-separate
+    // the fingerprint from selection keys and never persist the token itself.
+    NSData *credential = [[@"Apollo Booru pairing v1:" stringByAppendingString:bearer] dataUsingEncoding:NSUTF8StringEncoding];
+    return BooruDigest(credential);
 }
 
 static NSString *BooruRedditImageID(NSURL *url) {
@@ -325,4 +336,59 @@ ApolloBooruOperation *ApolloBooruSendFollowingStatus(NSDictionary *request, NSUR
     operation.session = ApolloBooruSession(configuration);
     BooruFollow(request, fast, home, bearer, operation, interval, YES, receipt);
     return operation;
+}
+
+// Preference values are arrays because a user can deliberately capture the
+// same selection into a replacement pairing while the original is unfinished.
+// Looking up the selection first makes a changed pairing a visible decision.
+static NSString *const BooruPendingKey = @"WolfBooruPendingCaptures";
+
+ApolloBooruOperation *ApolloBooruStartCapture(NSUserDefaults *defaults, NSDictionary *selection,
+                                    NSURL *fast, NSURL *home, NSString *bearer, BOOL explicitNewOccurrence,
+                                    BOOL *pairingMismatch, NSURLSessionConfiguration *configuration, NSTimeInterval interval,
+                                    void (^receipt)(NSDictionary *, NSInteger, BOOL)) {
+    if (pairingMismatch) *pairingMismatch = NO;
+    NSString *key = ApolloBooruPendingRequestKey(selection);
+    NSString *binding = BooruPairingBinding(bearer);
+    if (!key || !binding || !BooruHTTPSComponents(fast) || !BooruHTTPSComponents(home)) return nil;
+
+    NSMutableDictionary *pending = [[defaults dictionaryForKey:BooruPendingKey] mutableCopy] ?: [NSMutableDictionary dictionary];
+    id stored = pending[key];
+    if (stored && ![stored isKindOfClass:NSArray.class]) return nil;
+    NSMutableArray *occurrences = [stored mutableCopy] ?: [NSMutableArray array];
+    NSDictionary *matched = nil;
+    for (NSDictionary *occurrence in occurrences) {
+        if (![occurrence isKindOfClass:NSDictionary.class] || ![occurrence[@"requestId"] isKindOfClass:NSString.class] ||
+            ![occurrence[@"pairing"] isKindOfClass:NSString.class]) return nil;
+        if ([occurrence[@"pairing"] isEqual:binding]) {
+            matched = occurrence;
+            break;
+        }
+    }
+    if (!matched && occurrences.count && !explicitNewOccurrence) {
+        if (pairingMismatch) *pairingMismatch = YES;
+        return nil;
+    }
+
+    NSString *requestID = matched[@"requestId"] ?: NSUUID.UUID.UUIDString;
+    NSMutableDictionary *request = [selection mutableCopy];
+    request[@"action"] = matched ? @"retry" : @"submit";
+    request[@"requestId"] = requestID;
+    if (!matched) {
+        [occurrences addObject:@{@"requestId": requestID, @"pairing": binding}];
+        pending[key] = occurrences;
+        [defaults setObject:pending forKey:BooruPendingKey];
+    }
+
+    return ApolloBooruSendFollowingStatus(request, fast, home, bearer, configuration, interval, ^(NSDictionary *result, NSInteger status, BOOL finished) {
+        if (finished && [result[@"state"] isEqual:@"saved"] && ![result[@"source_retryable"] boolValue] && ![result[@"source_retrying"] boolValue]) {
+            NSMutableDictionary *current = [[defaults dictionaryForKey:BooruPendingKey] mutableCopy];
+            NSMutableArray *retained = [current[key] mutableCopy];
+            [retained removeObject:@{@"requestId": requestID, @"pairing": binding}];
+            if (retained.count) current[key] = retained;
+            else [current removeObjectForKey:key];
+            [defaults setObject:current forKey:BooruPendingKey];
+        }
+        receipt(result, status, finished);
+    });
 }

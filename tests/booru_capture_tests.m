@@ -117,6 +117,81 @@ static NSInteger redirectStatus(NSURLSession *session, NSString *path) {
     return result;
 }
 
+static NSDictionary *startRetained(NSUserDefaults *defaults, NSDictionary *selection, NSURL *fast, NSURL *home,
+                                    NSString *token, BOOL explicitNew, BOOL expectedMismatch, NSInteger expectedStatus) {
+    NSURLSessionConfiguration *configuration = NSURLSessionConfiguration.ephemeralSessionConfiguration;
+    configuration.protocolClasses = @[FixtureTransport.class];
+    __block BOOL done = NO;
+    __block NSDictionary *result;
+    BOOL mismatch = NO;
+    NSUInteger attempts = fastAttempts + homeAttempts;
+    ApolloBooruOperation *operation = ApolloBooruStartCapture(defaults, selection, fast, home, token, explicitNew,
+        &mismatch, configuration, 0.1, ^(NSDictionary *receipt, NSInteger status, BOOL finished) {
+            require(!expectedMismatch && status == expectedStatus && finished, @"Unexpected retained-capture standing");
+            result = receipt;
+            done = YES;
+        });
+    if (expectedMismatch) {
+        require(!operation && mismatch, @"Replacement pairing must stop before transport");
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.2]];
+        require(!done && fastAttempts + homeAttempts == attempts, @"Replacement pairing attempted an old request");
+        return nil;
+    }
+    require(operation && !mismatch, @"Same-pair or explicit new capture did not start");
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:10];
+    while (!done && deadline.timeIntervalSinceNow > 0) {
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+    }
+    require(done, @"Retained capture did not settle");
+    return result;
+}
+
+static NSArray *retainedFor(NSUserDefaults *defaults, NSDictionary *selection) {
+    return [defaults dictionaryForKey:@"WolfBooruPendingCaptures"][ApolloBooruPendingRequestKey(selection)];
+}
+
+static void qualifyPairing(NSDictionary *image, NSURL *fast, NSURL *home) {
+    NSString *suite = [@"ApolloBooruFixture." stringByAppendingString:NSUUID.UUID.UUIDString];
+    NSUserDefaults *defaults = [[NSUserDefaults alloc] initWithSuiteName:suite];
+    NSString *pairA = @"generated-pair-a-e2ff96fc-974f-4e8d-a5a2-f03a5133b1a7";
+    NSString *pairB = @"generated-pair-b-579dfaa7-4e0c-4c45-9aa4-a16637651ee7";
+    require(!startRetained(defaults, image, fast, home, pairA, NO, NO, 503), @"Unconfirmed A capture must remain pending");
+    NSArray *first = retainedFor(defaults, image);
+    require(first.count == 1, @"Unconfirmed A capture was not retained");
+    NSString *idA = first.firstObject[@"requestId"];
+    NSString *bindingA = first.firstObject[@"pairing"];
+    require(idA.length && bindingA.length == 64, @"Retained A lacks an opaque pairing binding");
+
+    // Same origin, different valid bearer. The fixture accepts an absent
+    // retry under either pair, so the client must stop before HTTP.
+    startRetained(defaults, image, fast, home, pairB, NO, YES, 0);
+    startRetained(defaults, image, home, home, pairB, NO, YES, 0);
+    require([retainedFor(defaults, image) isEqual:first], @"Mismatch discarded the pending A occurrence");
+
+    NSDictionary *newReceipt = startRetained(defaults, image, fast, home, pairB, YES, NO, 200);
+    NSString *idB = newReceipt[@"requestId"];
+    NSArray *both = retainedFor(defaults, image);
+    require(idB.length && ![idB isEqual:idA] && both.count == 2, @"Explicit new pairing must have a distinct retained occurrence");
+    require([both.firstObject isEqual:first.firstObject] && ![both.lastObject[@"pairing"] isEqual:bindingA], @"New capture changed the original pairing binding");
+    NSData *encoded = [NSJSONSerialization dataWithJSONObject:[defaults dictionaryForKey:@"WolfBooruPendingCaptures"] options:0 error:nil];
+    NSString *stored = [[NSString alloc] initWithData:encoded encoding:NSUTF8StringEncoding];
+    require(![stored containsString:pairA] && ![stored containsString:pairB] && ![stored containsString:@"https://"], @"Pending preferences contain raw credential or URL");
+
+    // Restoring A makes its original ID retryable again, including normal
+    // fast-path connection failure and Home fallback. Saving A keeps B.
+    failFast = YES;
+    NSDictionary *savedA = startRetained(defaults, image, fast, home, pairA, NO, NO, 200);
+    failFast = NO;
+    require([savedA[@"requestId"] isEqual:idA] && [savedA[@"state"] isEqual:@"saved"], @"Same-pair recovery lost A's request ID");
+    NSArray *remaining = retainedFor(defaults, image);
+    require(remaining.count == 1 && [remaining.firstObject[@"requestId"] isEqual:idB], @"Saving A removed B's unfinished occurrence");
+    NSDictionary *savedB = startRetained(defaults, image, home, home, pairB, NO, NO, 200);
+    require([savedB[@"requestId"] isEqual:idB] && [savedB[@"state"] isEqual:@"saved"] && !retainedFor(defaults, image).count,
+            @"Same-pair recovery lost B's request ID or retained completed records");
+    [defaults removePersistentDomainForName:suite];
+    puts("Pairing qualification: zero old retries under replacement pairing; both original IDs recover");
+}
+
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
         require(argc == 2, @"Generated receiver origin required");
@@ -157,9 +232,9 @@ int main(int argc, const char *argv[]) {
         require([ApolloBooruContextURL(@"https://nhentai.net/g/123/?ref=secret") isEqual:@"https://nhentai.net/g/123/"], @"Gallery identity lost");
         NSURL *fast = ApolloBooruEndpoint(@"https://fast.invalid");
         NSURL *home = ApolloBooruEndpoint(@"https://home.invalid");
-        NSString *key = ApolloBooruPendingRequestKey(image, fast, home);
-        require(key.length == 64 && [key isEqual:ApolloBooruPendingRequestKey(image, fast, home)] &&
-                ![key isEqual:ApolloBooruPendingRequestKey(whole, fast, home)] && ![key isEqual:ApolloBooruPendingRequestKey(image, home, home)], @"Retained request key must be opaque, stable and scope-bound");
+        NSString *key = ApolloBooruPendingRequestKey(image);
+        require(key.length == 64 && [key isEqual:ApolloBooruPendingRequestKey(image)] &&
+                ![key isEqual:ApolloBooruPendingRequestKey(whole)], @"Retained request key must be opaque, stable and scope-bound");
         require(!ApolloBooruEndpoint(@"http://fast.invalid") && !ApolloBooruEndpoint(@"https://user@fast.invalid") && !ApolloBooruEndpoint(@"https://fast.invalid/other"), @"Unsafe endpoint accepted");
 
         require([send(image, @"fixture-image-1", @"submit", 200)[@"state"] isEqual:@"pending"], @"Image receipt lost");
@@ -223,6 +298,7 @@ int main(int argc, const char *argv[]) {
                 @"Redirect positive control did not reach the target");
         require(redirectStatus(ApolloBooruSession(NSURLSessionConfiguration.ephemeralSessionConfiguration), @"redirect-protected") == 307,
                 @"Capture session failed to refuse a real redirect");
+        qualifyPairing(image, fast, home);
         puts("Booru capture client: image, whole post, identity, retry and route checks passed");
     }
     return 0;

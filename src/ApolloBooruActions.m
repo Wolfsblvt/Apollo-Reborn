@@ -5,7 +5,6 @@
 
 static CFStringRef const BooruService = CFSTR("app.apolloreborn.booru-capture");
 static CFStringRef const BooruAccount = CFSTR("capture-configuration");
-static NSString *const BooruPendingKey = @"WolfBooruPendingCaptures";
 static NSMutableDictionary<NSString *, ApolloBooruOperation *> *BooruInFlight;
 
 static NSDictionary *BooruConfiguration(void) {
@@ -32,7 +31,7 @@ static void BooruConfigure(UIViewController *presenter, void (^ready)(NSDictiona
     for (NSString *key in @[@"fast", @"home"]) {
         [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
             field.placeholder = [key isEqual:@"fast"] ? @"Tailnet HTTPS origin" : @"Home HTTPS origin";
-            field.text = existing[key];
+            field.text = existing[key] ?: ([key isEqual:@"home"] ? @"https://booru-capture.wolfsblvt.app" : nil);
             field.keyboardType = UIKeyboardTypeURL;
             field.autocapitalizationType = UITextAutocapitalizationTypeNone;
             field.autocorrectionType = UITextAutocorrectionTypeNo;
@@ -72,16 +71,48 @@ static void BooruConfigure(UIViewController *presenter, void (^ready)(NSDictiona
             for (ApolloBooruOperation *operation in BooruInFlight.allValues) [operation cancel];
             [BooruInFlight removeAllObjects];
         }
-        if (ready) ready(configuration);
-        else ApolloShowToast(@"Booru settings saved");
+        if (ready) {
+            // A capture with an old pairing can need a second, explicit
+            // decision. Wait for this settings sheet to leave the screen.
+            dispatch_async(dispatch_get_main_queue(), ^{
+                UIAlertController *sheet = weakAlert;
+                id<UIViewControllerTransitionCoordinator> transition = sheet.transitionCoordinator;
+                if (sheet.isBeingDismissed && transition && [transition animateAlongsideTransition:nil completion:^(__unused id<UIViewControllerTransitionCoordinatorContext> context) {
+                    dispatch_async(dispatch_get_main_queue(), ^{ ready(configuration); });
+                }]) return;
+                if (sheet.presentingViewController) [sheet dismissViewControllerAnimated:YES completion:^{ ready(configuration); }];
+                else ready(configuration);
+            });
+        } else ApolloShowToast(@"Booru settings saved");
     }]];
     [presenter presentViewController:alert animated:YES completion:nil];
 }
 
-// All receipt state is handled on the main queue. Retain the exact selection
-// and request ID before sending, so reselecting after an interruption retries
-// the same operation. The configured destination is part of that identity.
-static void BooruCapture(NSDictionary *selection, NSDictionary *configuration) {
+static void BooruCapture(NSDictionary *selection, NSDictionary *configuration, UIViewController *presenter, BOOL explicitNew);
+
+static void BooruConfirmNewPairing(NSDictionary *selection, NSDictionary *configuration, UIViewController *presenter) {
+    if (!presenter.viewIfLoaded.window || presenter.presentedViewController) {
+        ApolloShowToastWithStyle(@"Booru pairing changed", @"Open the media menu again to choose a new capture.", ApolloToastStyleInfo, nil);
+        return;
+    }
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Booru pairing changed"
+        message:@"An unfinished capture for this selection belongs to a previous pairing. Restore that pairing to resume it, or add this selection as a new capture in the current library."
+        preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    __weak UIViewController *weakPresenter = presenter;
+    [alert addAction:[UIAlertAction actionWithTitle:@"Add new capture" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+        BooruCapture(selection, configuration, weakPresenter, YES);
+    }]];
+    [presenter presentViewController:alert animated:YES completion:nil];
+}
+
+// Reconcile the current configuration at the decision boundary. A second
+// settings change while the pairing prompt was open needs a fresh selection.
+static void BooruCapture(NSDictionary *selection, NSDictionary *configuration, UIViewController *presenter, BOOL explicitNew) {
+    if (![BooruConfiguration() isEqual:configuration]) {
+        ApolloShowToastWithStyle(@"Booru settings changed", @"Choose the capture action again.", ApolloToastStyleInfo, nil);
+        return;
+    }
     NSURL *fast = ApolloBooruEndpoint(configuration[@"fast"]);
     NSURL *home = ApolloBooruEndpoint(configuration[@"home"]);
     NSString *token = configuration[@"token"];
@@ -89,31 +120,20 @@ static void BooruCapture(NSDictionary *selection, NSDictionary *configuration) {
         ApolloShowToastWithStyle(@"Booru setup incomplete", @"Open Booru settings to configure capture.", ApolloToastStyleError, nil);
         return;
     }
-    NSString *key = ApolloBooruPendingRequestKey(selection, fast, home);
+    NSString *key = ApolloBooruPendingRequestKey(selection);
     if (!key) return;
     if (!BooruInFlight) BooruInFlight = [NSMutableDictionary dictionary];
     if (BooruInFlight[key]) {
         ApolloShowToastWithStyle(@"Booru capture pending", @"Waiting for the receipt.", ApolloToastStyleInfo, nil);
         return;
     }
-    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
-    NSMutableDictionary *pending = [[defaults dictionaryForKey:BooruPendingKey] mutableCopy] ?: [NSMutableDictionary dictionary];
-    NSString *requestID = pending[key];
-    NSMutableDictionary *request = [selection mutableCopy];
-    request[@"action"] = requestID ? @"retry" : @"submit";
-    request[@"requestId"] = requestID ?: NSUUID.UUID.UUIDString;
-    pending[key] = request[@"requestId"];
-    [defaults setObject:pending forKey:BooruPendingKey];
-    ApolloShowToastWithStyle(@"Adding to Booru…", nil, ApolloToastStyleInfo, nil);
-
     __block BOOL observedAcceptance = NO;
-    BooruInFlight[key] = ApolloBooruSendFollowingStatus(request, fast, home, token, NSURLSessionConfiguration.ephemeralSessionConfiguration, 10, ^(NSDictionary *receipt, NSInteger status, BOOL finished) {
+    BOOL pairingMismatch = NO;
+    ApolloBooruOperation *operation = ApolloBooruStartCapture(NSUserDefaults.standardUserDefaults, selection, fast, home, token, explicitNew,
+        &pairingMismatch, NSURLSessionConfiguration.ephemeralSessionConfiguration, 10, ^(NSDictionary *receipt, NSInteger status, BOOL finished) {
         if (finished) [BooruInFlight removeObjectForKey:key];
         NSString *state = receipt[@"state"];
         if ([state isEqual:@"saved"] && ![receipt[@"source_retryable"] boolValue] && ![receipt[@"source_retrying"] boolValue]) {
-            NSMutableDictionary *current = [[defaults dictionaryForKey:BooruPendingKey] mutableCopy];
-            [current removeObjectForKey:key];
-            [defaults setObject:current forKey:BooruPendingKey];
             ApolloShowToast(@"Saved to Booru");
         } else if (!finished) {
             observedAcceptance = YES;
@@ -132,6 +152,13 @@ static void BooruCapture(NSDictionary *selection, NSDictionary *configuration) {
             ApolloShowToastWithStyle(@"Booru capture failed", detail, ApolloToastStyleError, nil);
         }
     });
+    if (!operation) {
+        if (pairingMismatch) BooruConfirmNewPairing(selection, configuration, presenter);
+        else ApolloShowToastWithStyle(@"Couldn't start Booru capture", @"The retained capture is unavailable.", ApolloToastStyleError, nil);
+        return;
+    }
+    BooruInFlight[key] = operation;
+    ApolloShowToastWithStyle(@"Adding to Booru…", nil, ApolloToastStyleInfo, nil);
 }
 
 static UIAction *BooruAction(NSString *title, NSString *symbol, NSDictionary *selection, UIViewController *presenter,
@@ -140,8 +167,8 @@ static UIAction *BooruAction(NSString *title, NSString *symbol, NSDictionary *se
     return [UIAction actionWithTitle:title image:[UIImage systemImageNamed:symbol] identifier:nil handler:^(__unused UIAction *action) {
         afterDismissal(^{
             NSDictionary *configuration = BooruConfiguration();
-            if (configuration) BooruCapture(selection, configuration);
-            else BooruConfigure(weakPresenter, ^(NSDictionary *configured) { BooruCapture(selection, configured); });
+            if (configuration) BooruCapture(selection, configuration, weakPresenter, NO);
+            else BooruConfigure(weakPresenter, ^(NSDictionary *configured) { BooruCapture(selection, configured, weakPresenter, NO); });
         });
     }];
 }
