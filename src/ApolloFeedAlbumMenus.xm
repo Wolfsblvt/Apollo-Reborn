@@ -536,15 +536,10 @@ static UIMenu *ApolloFeedAlbumMenu(ApolloFeedAlbumMenuContext *context) {
         sheet.popoverPresentationController.sourceRect = anchor.bounds;
         [live.presenter presentViewController:sheet animated:YES completion:nil];
     });
-<<<<<<< HEAD
-    if (context.collection) return [UIMenu menuWithTitle:@"" children:@[copy, save, saveAll, share]];
-    if (video && context.nativeDownload) return [UIMenu menuWithTitle:@"" children:@[copy, save, context.nativeDownload, share]];
-    return [UIMenu menuWithTitle:@"" children:@[copy, save, share]];
-=======
-    NSArray *children = context.collection ? @[copy, save, saveAll, share] : @[copy, save, share];
-    if (booru) children = [children arrayByAddingObject:booru];
+    NSMutableArray<UIMenuElement *> *children = [NSMutableArray arrayWithArray:context.collection ? @[copy, save, saveAll, share] : @[copy, save, share]];
+    if (!context.collection && video && context.nativeDownload) [children insertObject:context.nativeDownload atIndex:2];
+    if (booru) [children addObject:booru];
     return [UIMenu menuWithTitle:@"" children:children];
->>>>>>> 8ee27a2 (feat: add selected-image and whole-post Booru capture)
 }
 
 id ApolloFeedMediaMenuSession(id link, NSUInteger index, BOOL album, UIViewController *presenter, UIView *sourceView,
