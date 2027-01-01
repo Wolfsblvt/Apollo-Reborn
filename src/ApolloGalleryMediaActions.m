@@ -3,6 +3,8 @@
 #import "ApolloCommon.h"
 #import "ApolloGalleryFeed.h"
 #import "ApolloGalleryImageLoader.h"
+#import "ApolloBooruActions.h"
+#import "ApolloBooruCapture.h"
 #import "ApolloSaveAllMedia.h"
 #import "ApolloState.h"
 #import "ApolloToast.h"
@@ -36,6 +38,7 @@ static ApolloGalleryItem *ApolloGallerySnapshotItem(ApolloGalleryItem *item) {
     snapshot.subreddit = item.subreddit;
     snapshot.permalink = item.permalink;
     snapshot.postFullname = item.postFullname;
+    snapshot.booruSourcePost = item.booruSourcePost;
     snapshot.isNSFW = item.isNSFW;
     snapshot.isSpoiler = item.isSpoiler;
     snapshot.galleryIndex = item.galleryIndex;
@@ -178,6 +181,16 @@ static NSString *ApolloGalleryShareExtension(NSData *data, NSURL *imageURL) {
             }
         }]];
     }
+    NSURL *booruPostURL = [self.item.booruSourcePost[@"permalink"] isKindOfClass:NSString.class]
+        ? [NSURL URLWithString:self.item.booruSourcePost[@"permalink"]]
+        : nil;
+    NSDictionary *booruPost = ApolloBooruSelectionForPostURL(booruPostURL, self.item.booruSourcePost, YES, 0, nil);
+    NSDictionary *booruImage = self.video ? nil : ApolloBooruSelectionForPostURL(
+        booruPostURL, self.item.booruSourcePost, NO, self.item.galleryIndex, self.item.imageURL);
+    UIMenu *booru = ApolloBooruMenu(booruImage, booruPost, self.presenter, ^(dispatch_block_t action) {
+        [self performAfterMenu:action];
+    });
+    if (booru) [children addObject:booru];
     return [UIMenu menuWithTitle:@"" children:children];
 }
 

@@ -21,8 +21,7 @@ NSURL *ApolloBooruEndpoint(NSString *origin) {
     return parts.URL;
 }
 
-static NSString *BooruPostURL(id link) {
-    id permalink = BooruProperty(link, @selector(permalink));
+static NSString *BooruPostURLFromValue(id permalink) {
     if ([permalink isKindOfClass:NSURL.class]) permalink = [permalink absoluteString];
     if (![permalink isKindOfClass:NSString.class]) return nil;
     if ([permalink hasPrefix:@"/"] && ![permalink hasPrefix:@"//"]) permalink = [@"https://www.reddit.com" stringByAppendingString:permalink];
@@ -37,6 +36,10 @@ static NSString *BooruPostURL(id link) {
     NSCharacterSet *validID = [NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdefghijklmnopqrstuvwxyz"];
     if (!postID.length || [postID rangeOfCharacterFromSet:validID.invertedSet].location != NSNotFound) return nil;
     return [NSString stringWithFormat:@"https://www.reddit.com/comments/%@/", postID];
+}
+
+static NSString *BooruPostURL(id link) {
+    return BooruPostURLFromValue(BooruProperty(link, @selector(permalink)));
 }
 
 static NSString *BooruGalleryID(id member) {
@@ -139,18 +142,8 @@ static NSString *BooruRedditImageID(NSURL *url) {
     return url.lastPathComponent.stringByDeletingPathExtension;
 }
 
-NSDictionary *ApolloBooruSelection(id link, NSDictionary *sourcePost, BOOL wholePost, NSInteger index, NSURL *displayedURL, BOOL collection) {
-    // The existing media menus resolve crossposts to the original media post.
-    NSMutableArray *seen = [NSMutableArray array];
-    while (link && ![seen containsObject:link]) {
-        [seen addObject:link];
-        id parent = BooruProperty(link, @selector(crosspostParent));
-        if (!parent || [seen containsObject:parent]) break;
-        id parents = sourcePost[@"crosspost_parent_list"];
-        sourcePost = [parents isKindOfClass:NSArray.class] && [[parents firstObject] isKindOfClass:NSDictionary.class] ? [parents firstObject] : nil;
-        link = parent;
-    }
-    NSString *post = BooruPostURL(link);
+static NSDictionary *BooruSelection(NSString *post, id link, NSDictionary *sourcePost,
+                                    BOOL wholePost, NSInteger index, NSURL *displayedURL, BOOL collection) {
     if (!post) return nil;
     NSMutableDictionary *selection = [@{@"url": post} mutableCopy];
     NSString *context = ApolloBooruContextURL(sourcePost[@"url_overridden_by_dest"] ?: sourcePost[@"url"] ?: BooruProperty(link, @selector(URL)));
@@ -210,6 +203,27 @@ NSDictionary *ApolloBooruSelection(id link, NSDictionary *sourcePost, BOOL whole
     selection[@"page"] = @(index);
     selection[@"attachment_id"] = mediaID;
     return selection;
+}
+
+NSDictionary *ApolloBooruSelectionForPostURL(NSURL *postURL, NSDictionary *sourcePost,
+                                             BOOL wholePost, NSInteger index, NSURL *displayedURL) {
+    NSString *post = BooruPostURLFromValue(postURL);
+    return BooruSelection(post, nil, sourcePost, wholePost, index, displayedURL, NO);
+}
+
+NSDictionary *ApolloBooruSelection(id link, NSDictionary *sourcePost, BOOL wholePost, NSInteger index,
+                                   NSURL *displayedURL, BOOL collection) {
+    // The existing media menus resolve crossposts to the original media post.
+    NSMutableArray *seen = [NSMutableArray array];
+    while (link && ![seen containsObject:link]) {
+        [seen addObject:link];
+        id parent = BooruProperty(link, @selector(crosspostParent));
+        if (!parent || [seen containsObject:parent]) break;
+        id parents = sourcePost[@"crosspost_parent_list"];
+        sourcePost = [parents isKindOfClass:NSArray.class] && [[parents firstObject] isKindOfClass:NSDictionary.class] ? [parents firstObject] : nil;
+        link = parent;
+    }
+    return BooruSelection(BooruPostURL(link), link, sourcePost, wholePost, index, displayedURL, collection);
 }
 
 @interface ApolloBooruNoRedirect : NSObject <NSURLSessionTaskDelegate>

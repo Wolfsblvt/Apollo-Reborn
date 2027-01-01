@@ -100,6 +100,11 @@ static ApolloGalleryMediaKind const ApolloGalleryMediaKindAll =
 @property (nonatomic, copy, nullable) NSString *permalink;   // "/r/x/comments/..."
 @property (nonatomic, copy, nullable) NSString *postFullname; // "t3_..."
 
+// Original source post used to determine a Booru capture's exact attachment.
+// Kept with the item because Gallery View otherwise retains only rendered URLs
+// and cannot safely infer which Reddit gallery member they came from.
+@property (nonatomic, copy, nullable) NSDictionary *booruSourcePost;
+
 @property (nonatomic) BOOL isNSFW;
 @property (nonatomic) BOOL isSpoiler;
 

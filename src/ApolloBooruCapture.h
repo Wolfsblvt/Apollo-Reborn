@@ -15,6 +15,9 @@ __BEGIN_DECLS
 // if the view has omitted another gallery member.
 NSDictionary *_Nullable ApolloBooruSelection(id link, NSDictionary *_Nullable sourcePost, BOOL wholePost, NSInteger index,
                                              NSURL *_Nullable displayedURL, BOOL collection);
+// Gallery View has the same source JSON and displayed URL, but no live RDKLink.
+NSDictionary *_Nullable ApolloBooruSelectionForPostURL(NSURL *postURL, NSDictionary *_Nullable sourcePost,
+                                                       BOOL wholePost, NSInteger index, NSURL *_Nullable displayedURL);
 NSURL *_Nullable ApolloBooruEndpoint(NSString *origin);
 NSString *_Nullable ApolloBooruContextURL(id _Nullable value);
 NSString *_Nullable ApolloBooruPendingRequestKey(NSDictionary *selection);

@@ -1062,6 +1062,7 @@ static CGFloat const kApolloGalleryThumbnailTargetWidth = 640.0;
     // not from the crossposted original.
     for (ApolloGalleryItem *item in items) {
         ApolloGalleryApplyPostMetadata(item, post);
+        item.booruSourcePost = [mediaSource copy];
         // NSFW/spoiler is worth honouring from either side of a crosspost.
         if (ApolloGalleryBool(mediaSource[@"over_18"])) item.isNSFW = YES;
         if (ApolloGalleryBool(mediaSource[@"spoiler"])) item.isSpoiler = YES;
